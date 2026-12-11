@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "intel_npu/utils/zero/zero_init.hpp"
 #include "intel_npu/utils/zero/zero_mem.hpp"
@@ -28,11 +29,14 @@ public:
      * @param type Data type of tensor elements
      * @param shape Tensor shape
      * @param is_input Indicates if the tensor is used as a network input ( true) or output (false)
+     * @param purpose What the memory is used for, it is only reported in the memory allocation logs. If it is left
+     * unknown, input or output is reported depending on is_input.
      */
     ZeroTensor(const std::shared_ptr<ZeroInitStructsHolder>& init_structs,
                const ov::element::Type element_type,
                const ov::Shape& shape,
-               const bool is_input);
+               const bool is_input,
+               const memory_purpose purpose = memory_purpose::unknown);
 
     /**
      * @brief Creates a ZeroTensor from the given tensor. This constructor will throw if the memory of the given tensor
@@ -98,6 +102,7 @@ private:
     void* _ptr = nullptr;
     bool _reset_tensor_memory = false;
     bool _is_input = false;
+    memory_purpose _purpose = memory_purpose::unknown;
     bool _can_be_reused = false;
 
     std::shared_ptr<ZeroMem> _mem_ref;

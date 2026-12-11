@@ -91,8 +91,11 @@ void ZeroVariableState::set_state(const ov::SoPtr<ov::ITensor>& new_state) {
         // allocate a new tensor to back up the user tensor (which cannot be imported or used directly).
         if (_zero_state == nullptr || !_zero_state->can_be_reused()) {
             _logger.debug("ZeroVariableState::set_state - allocate locally L0 tensor");
-            _zero_state =
-                std::make_shared<ZeroTensor>(_init_structs, m_state->get_element_type(), m_state->get_shape(), false);
+            _zero_state = std::make_shared<ZeroTensor>(_init_structs,
+                                                       m_state->get_element_type(),
+                                                       m_state->get_shape(),
+                                                       false,
+                                                       memory_purpose::variable_state);
             _is_zero_state_update_needed = true;
         } else {
             _logger.debug("ZeroVariableState::set_state - reusing the level zero tensor since it is not shared "

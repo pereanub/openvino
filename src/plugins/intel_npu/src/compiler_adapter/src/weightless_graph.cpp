@@ -439,7 +439,11 @@ WeightlessGraph::InputData WeightlessGraph::allocate_inputs(
     // Due to the large number of init inputs, allocating a single buffer for all of them is more efficient. "View
     // tensors" are used for separating them.
     const std::shared_ptr<ZeroTensor> initInputsAllocatedTensor =
-        std::make_shared<ZeroTensor>(_zeroInitStruct, ov::element::Type_t::u8, ov::Shape({initInputsByteSize}), true);
+        std::make_shared<ZeroTensor>(_zeroInitStruct,
+                                     ov::element::Type_t::u8,
+                                     ov::Shape({initInputsByteSize}),
+                                     true,
+                                     memory_purpose::weightless_input);
 
     std::vector<size_t> noLongerRequiredIds;
     noLongerRequiredIds.reserve(_initsMetadata.at(initIndex).inputs.size());
@@ -516,7 +520,11 @@ WeightlessGraph::OutputData WeightlessGraph::allocate_outputs(const size_t initI
     }
 
     const std::shared_ptr<ZeroTensor> initOutputsAllocatedTensor =
-        std::make_shared<ZeroTensor>(_zeroInitStruct, ov::element::Type_t::u8, ov::Shape({initOutputsByteSize}), false);
+        std::make_shared<ZeroTensor>(_zeroInitStruct,
+                                     ov::element::Type_t::u8,
+                                     ov::Shape({initOutputsByteSize}),
+                                     false,
+                                     memory_purpose::weightless_output);
 
     size_t offset = 0;
     for (const IODescriptor& descriptor : _initsMetadata.at(initIndex).outputs) {

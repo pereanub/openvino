@@ -13,10 +13,14 @@ namespace intel_npu {
 ZeroMem::ZeroMem(const std::shared_ptr<ZeroInitStructsHolder>& init_structs,
                  const size_t bytes,
                  const size_t alignment,
-                 const bool is_input)
+                 const bool is_input,
+                 memory_purpose purpose)
     : _init_structs(init_structs),
       _logger("ZeHostMem", Logger::global().level()),
-      _size(bytes == 0 ? alignment : (bytes + alignment - 1) & ~(alignment - 1)) {
+      _size(bytes == 0 ? alignment : (bytes + alignment - 1) & ~(alignment - 1)),
+      _alignment(alignment),
+      _purpose(purpose),
+      _alloc_type("host") {
     uint32_t zero_memory_flag = 0;
     if (is_input) {
         zero_memory_flag = ZE_HOST_MEM_ALLOC_FLAG_BIAS_WRITE_COMBINED;
@@ -28,16 +32,21 @@ ZeroMem::ZeroMem(const std::shared_ptr<ZeroInitStructsHolder>& init_structs,
 
     _id = zeroUtils::get_l0_context_memory_allocation_id(_init_structs->getContext(), _ptr);
     OPENVINO_ASSERT(_id != 0, "Failed to get memory allocation id of the allocated memory");
+    log_allocation(is_input);
 }
 
 ZeroMem::ZeroMem(const std::shared_ptr<ZeroInitStructsHolder>& init_structs,
                  const void* data,
                  const size_t bytes,
                  const bool is_input,
-                 const bool standard_allocation)
+                 const bool standard_allocation,
+                 memory_purpose purpose)
     : _init_structs(init_structs),
       _logger("ZeHostMem", Logger::global().level()),
-      _size(bytes) {
+      _size(bytes),
+      _alignment(utils::STANDARD_PAGE_SIZE),
+      _purpose(purpose),
+      _alloc_type(standard_allocation ? "standard_import" : "shared_import") {
     if (standard_allocation) {
         if (!_init_structs->isExternalMemoryStandardAllocationSupported()) {
             throw ZeroMemException("Importing standard allocation is not supported with this driver version");
@@ -98,6 +107,7 @@ ZeroMem::ZeroMem(const std::shared_ptr<ZeroInitStructsHolder>& init_structs,
 
     _id = zeroUtils::get_l0_context_memory_allocation_id(_init_structs->getContext(), _ptr);
     OPENVINO_ASSERT(_id != 0, "Failed to get memory allocation id of the imported memory");
+    log_allocation(is_input);
 }
 
 void* ZeroMem::data() {
@@ -112,7 +122,25 @@ uint64_t ZeroMem::id() {
     return _id;
 }
 
+void ZeroMem::log_allocation(const bool is_input) const {
+    _logger.info("alloc id=%llu size=%zu purpose=%s ptr=%p alignment=%zu type=%s is_input=%d",
+                 static_cast<unsigned long long>(_id),
+                 _size,
+                 memory_purpose_to_string(_purpose),
+                 _ptr,
+                 _alignment,
+                 _alloc_type,
+                 is_input ? 1 : 0);
+}
+
 ZeroMem::~ZeroMem() {
+    _logger.info("free id=%llu size=%zu purpose=%s ptr=%p type=%s",
+                 static_cast<unsigned long long>(_id),
+                 _size,
+                 memory_purpose_to_string(_purpose),
+                 _ptr,
+                 _alloc_type);
+
     auto ze_context = _init_structs->getContext();
     if (ze_context == nullptr) {
         _logger.warning("Context is null while trying to free memory with id %llu. Memory might be already freed.",

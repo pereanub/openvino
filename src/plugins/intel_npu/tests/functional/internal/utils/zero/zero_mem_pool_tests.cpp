@@ -9,7 +9,9 @@
 #include <array>
 #include <cstddef>
 #include <exception>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
 
@@ -23,10 +25,12 @@
 #include "intel_npu/utils/zero/zero_init.hpp"
 #include "intel_npu/utils/zero/zero_mem.hpp"
 #include "intel_npu/utils/zero/zero_mem_pool.hpp"
+#include "intel_npu/utils/zero/zero_tensor.hpp"
 #include "intel_npu/utils/zero/zero_utils.hpp"
 #include "openvino/core/any.hpp"
 #include "openvino/core/log.hpp"
 #include "openvino/runtime/core.hpp"
+#include "openvino/runtime/make_tensor.hpp"
 #include "shared_test_classes/base/ov_behavior_test_utils.hpp"
 
 #ifdef _WIN32
@@ -454,6 +458,226 @@ TEST_P(ZeroMemPoolTests, PoolIsEmptiedAfterContextIsDestroyed) {
 
     mem0 = {};
     mem1 = {};
+}
+
+TEST_P(ZeroMemPoolTests, AllocateMemoryLogsPurposeAndType) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto zero_memory =
+            ::intel_npu::zero_mem::allocate_memory(init_struct, 4096, 4096, true, ::intel_npu::memory_purpose::input);
+        const auto id_str = "alloc id=" + std::to_string(::intel_npu::zeroUtils::get_l0_context_memory_allocation_id(
+                                              init_struct->getContext(),
+                                              zero_memory->data()));
+        {
+            std::lock_guard<std::mutex> lock(logs_mutex);
+            ASSERT_NE(logs.find(id_str), std::string::npos) << logs;
+            ASSERT_NE(logs.find("purpose=input"), std::string::npos) << logs;
+            ASSERT_NE(logs.find("type=host is_input=1"), std::string::npos) << logs;
+            ASSERT_EQ(logs.find("free id="), std::string::npos) << logs;
+        }
+
+        zero_memory = {};
+    }
+
+    ASSERT_NE(logs.find("free id="), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, AllocateMemoryWithDefaultArgumentsLogsUnknownPurpose) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto zero_memory = ::intel_npu::zero_mem::allocate_memory(init_struct, 4096, 4096);
+        zero_memory = {};
+    }
+
+    ASSERT_NE(logs.find("purpose=unknown"), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, ImportStandardAllocationLogsTypeAndPurpose) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    if (!init_struct->isExternalMemoryStandardAllocationSupported()) {
+        GTEST_SKIP() << "Importing standard allocation is not supported with this driver version";
+    }
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    void* data = ::operator new(4096, std::align_val_t(4096));
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto zero_memory =
+            ::intel_npu::zero_mem::import_standard_allocation_memory(init_struct,
+                                                                     data,
+                                                                     4096,
+                                                                     false,
+                                                                     ::intel_npu::memory_purpose::user_tensor);
+        zero_memory = {};
+    }
+    ::operator delete(data, std::align_val_t(4096));
+
+    ASSERT_NE(logs.find("type=standard_import"), std::string::npos) << logs;
+    ASSERT_NE(logs.find("purpose=user_tensor"), std::string::npos) << logs;
+    ASSERT_NE(logs.find("free id="), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, MemoryLogsAreNotEmittedBelowInfoLevel) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::WARNING);
+
+        auto zero_memory = ::intel_npu::zero_mem::allocate_memory(init_struct, 4096, 4096);
+        zero_memory = {};
+    }
+
+    ASSERT_EQ(logs.find("alloc id="), std::string::npos) << logs;
+    ASSERT_EQ(logs.find("free id="), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, ZeroTensorLogsInputAndOutputPurpose) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto output_tensor =
+            std::make_shared<::intel_npu::ZeroTensor>(init_struct, ov::element::f32, ov::Shape{1, 1024}, false);
+        auto input_tensor =
+            std::make_shared<::intel_npu::ZeroTensor>(init_struct, ov::element::f32, ov::Shape{1, 1024}, true);
+        output_tensor = {};
+        input_tensor = {};
+    }
+
+    ASSERT_NE(logs.find("purpose=output"), std::string::npos) << logs;
+    ASSERT_NE(logs.find("purpose=input"), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, ZeroTensorLogsExplicitPurpose) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto tensor = std::make_shared<::intel_npu::ZeroTensor>(init_struct,
+                                                                ov::element::u8,
+                                                                ov::Shape{4096},
+                                                                true,
+                                                                ::intel_npu::memory_purpose::weightless_input);
+        // the purpose must be kept when the tensor is reallocated
+        tensor->set_shape(ov::Shape{8192});
+        tensor = {};
+    }
+
+    ASSERT_NE(logs.find("purpose=weightless_input"), std::string::npos) << logs;
+    ASSERT_EQ(logs.find("purpose=input"), std::string::npos) << logs;
+}
+
+TEST_P(ZeroMemPoolTests, ZeroTensorImportedFromUserTensorLogsUserTensorPurpose) {
+    SKIP_IF_CURRENT_TEST_IS_DISABLED()
+
+    if (!init_struct->isExternalMemoryStandardAllocationSupported()) {
+        GTEST_SKIP() << "Importing standard allocation is not supported with this driver version";
+    }
+
+    std::string logs;
+    std::mutex logs_mutex;
+    std::function<void(std::string_view)> log_cb = [&](std::string_view msg) {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        logs.append(msg);
+        logs.push_back('\n');
+    };
+
+    const ov::Shape shape{1, 1024};
+    void* data = ::operator new(ov::shape_size(shape) * sizeof(float), std::align_val_t(4096));
+    {
+        utils::LogCallbackGuard log_callback_guard(log_cb);
+        utils::LoggerLevelGuard logger_level_guard(ov::log::Level::INFO);
+
+        auto user_tensor = make_tensor(ov::element::f32, shape, data);
+        auto zero_tensor = std::make_shared<::intel_npu::ZeroTensor>(init_struct, user_tensor);
+        zero_tensor = {};
+    }
+    ::operator delete(data, std::align_val_t(4096));
+
+    // the direction of a user tensor is unknown, it must not be reported as input or output
+    ASSERT_NE(logs.find("purpose=user_tensor"), std::string::npos) << logs;
+}
+
+TEST(ZeroMemPurposeTests, PurposeToString) {
+    using ::intel_npu::memory_purpose;
+    using ::intel_npu::memory_purpose_to_string;
+
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::unknown), "unknown");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::input), "input");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::output), "output");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::input_output), "input_output");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::file_backed), "file_backed");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::cpu_va), "cpu_va");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::shared_buf), "shared_buf");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::user_tensor), "user_tensor");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::weightless_input), "weightless_input");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::weightless_output), "weightless_output");
+    EXPECT_STREQ(memory_purpose_to_string(memory_purpose::variable_state), "variable_state");
+    // out of range values must not crash the logger
+    EXPECT_STREQ(memory_purpose_to_string(static_cast<memory_purpose>(255)), "unknown");
 }
 
 }  // namespace behavior
