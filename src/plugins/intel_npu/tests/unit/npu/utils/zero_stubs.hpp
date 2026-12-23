@@ -329,9 +329,10 @@ public:
     std::atomic<int> allocCalls{0};
     std::atomic<int> freeCalls{0};
     std::atomic<int> contextDestroyCalls{0};
-    // what zeMemAllocHost and zeMemFree answer
+    // what zeMemAllocHost, zeMemFree and zeMemGetAllocProperties answer
     std::atomic<ze_result_t> allocResult{ZE_RESULT_SUCCESS};
     std::atomic<ze_result_t> freeResult{ZE_RESULT_SUCCESS};
+    std::atomic<ze_result_t> getAllocPropertiesResult{ZE_RESULT_SUCCESS};
     // the flags of the last allocation or import
     std::atomic<uint32_t> lastAllocFlags{0};
     // called by zeMemFree before the memory is released, set it before starting any thread
@@ -371,6 +372,7 @@ private:
         contextDestroyCalls = 0;
         allocResult = ZE_RESULT_SUCCESS;
         freeResult = ZE_RESULT_SUCCESS;
+        getAllocPropertiesResult = ZE_RESULT_SUCCESS;
         lastAllocFlags = 0;
         onFree = nullptr;
         onGetAllocProperties = nullptr;
@@ -443,6 +445,9 @@ private:
         const auto* address = static_cast<const uint8_t*>(ptr);
         properties->type = ZE_MEMORY_TYPE_UNKNOWN;
         properties->id = 0;
+        if (fake.getAllocPropertiesResult != ZE_RESULT_SUCCESS) {
+            return fake.getAllocPropertiesResult;
+        }
 
         std::lock_guard<std::mutex> lock(fake._mutex);
         auto it = fake._allocations.upper_bound({context, address});

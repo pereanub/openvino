@@ -69,8 +69,8 @@ private:
                                                                const bool is_input,
                                                                const AllocationInfo& info);
 
-    // Imports a standard allocation which is not yet known by the level zero context, the caller must hold
-    // mem_pool_mutex
+    // Imports a standard allocation which is not yet known by the level zero context. The caller must hold
+    // mem_pool_mutex, but not mem_pool_deleter_mutex.
     std::shared_ptr<ZeroMem> import_standard_allocation(const std::shared_ptr<IContext>& context,
                                                         const bool is_import_supported,
                                                         const void* data,

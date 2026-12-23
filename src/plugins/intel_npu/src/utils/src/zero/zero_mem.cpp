@@ -4,6 +4,8 @@
 
 #include "intel_npu/utils/zero/zero_mem.hpp"
 
+#include <limits>
+
 #include "intel_npu/utils/utils.hpp"
 #include "intel_npu/utils/zero/zero_api.hpp"
 #include "intel_npu/utils/zero/zero_mem_types.hpp"
@@ -18,6 +20,29 @@ ze_context_handle_t to_ze_context(const std::shared_ptr<IContext>& context) {
     return static_cast<ze_context_handle_t>(context->getHandle());
 }
 
+// Rounds the size up to the alignment, an empty allocation takes one alignment
+size_t get_allocation_size(const size_t bytes, const size_t alignment) {
+    if (bytes == 0) {
+        return alignment;
+    }
+    OPENVINO_ASSERT(bytes <= std::numeric_limits<size_t>::max() - (alignment - 1),
+                    "Can not allocate ",
+                    bytes,
+                    " bytes, the size overflows when it is aligned to ",
+                    alignment);
+    return (bytes + alignment - 1) & ~(alignment - 1);
+}
+
+// Returns the tracking id of memory which was just allocated or imported, or 0 if the driver can not tell it. Such
+// memory is freed here, because the destructor doesn't run when the constructor throws.
+uint64_t get_allocation_id_or_free(ze_context_handle_t context, void* ptr) {
+    const auto id = zeroUtils::get_l0_context_memory_allocation_id(context, ptr);
+    if (id == 0) {
+        zeMemFree(context, ptr);
+    }
+    return id;
+}
+
 }  // namespace
 
 ZeroMem::ZeroMem(const std::shared_ptr<IContext>& context,
@@ -27,7 +52,7 @@ ZeroMem::ZeroMem(const std::shared_ptr<IContext>& context,
                  const AllocationInfo& info)
     : _context(context),
       _logger("ZeHostMem", Logger::global().level()),
-      _size(bytes == 0 ? alignment : (bytes + alignment - 1) & ~(alignment - 1)),
+      _size(get_allocation_size(bytes, alignment)),
       _purpose(info.purpose),
       _name(info.name),
       _alloc_type("host") {
@@ -40,7 +65,7 @@ ZeroMem::ZeroMem(const std::shared_ptr<IContext>& context,
     THROW_ON_FAIL_FOR_LEVELZERO("zeMemAllocHost",
                                 zeMemAllocHost(to_ze_context(_context), &desc, _size, alignment, &_ptr));
 
-    _id = zeroUtils::get_l0_context_memory_allocation_id(to_ze_context(_context), _ptr);
+    _id = get_allocation_id_or_free(to_ze_context(_context), _ptr);
     OPENVINO_ASSERT(_id != 0, "Failed to get memory allocation id of the allocated memory");
     log_allocation();
 }
@@ -115,7 +140,7 @@ ZeroMem::ZeroMem(const std::shared_ptr<IContext>& context,
             zeMemAllocHost(to_ze_context(_context), &desc, _size, utils::STANDARD_PAGE_SIZE, &_ptr));
     }
 
-    _id = zeroUtils::get_l0_context_memory_allocation_id(to_ze_context(_context), _ptr);
+    _id = get_allocation_id_or_free(to_ze_context(_context), _ptr);
     OPENVINO_ASSERT(_id != 0, "Failed to get memory allocation id of the imported memory");
     log_allocation();
 }

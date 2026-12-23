@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -117,6 +118,29 @@ TEST_F(ZeroMemTest, FailedAllocationThrows) {
     fake.allocResult = ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY;
 
     EXPECT_THROW(context->allocateMemory(kPage, kPage), ov::Exception);
+    EXPECT_EQ(fake.liveAllocations(), 0u);
+}
+
+TEST_F(ZeroMemTest, AllocationSizeWhichOverflowsWhenAlignedThrows) {
+    EXPECT_THROW(context->allocateMemory(std::numeric_limits<size_t>::max() - 100, kPage), ov::Exception);
+    EXPECT_EQ(fake.allocCalls, 0);
+}
+
+TEST_F(ZeroMemTest, AllocationWithoutAnIdIsFreed) {
+    fake.getAllocPropertiesResult = ZE_RESULT_ERROR_DEVICE_LOST;
+
+    EXPECT_THROW(context->allocateMemory(kPage, kPage), ov::Exception);
+    EXPECT_EQ(fake.freeCalls, 1);
+    EXPECT_EQ(fake.liveAllocations(), 0u);
+}
+
+TEST_F(ZeroMemTest, ImportWithoutAnIdIsFreed) {
+    const PageBuffer buffer(1);
+    fake.getAllocPropertiesResult = ZE_RESULT_ERROR_DEVICE_LOST;
+
+    EXPECT_THROW(context->importStandardAllocation(true, buffer.page(0), kPage), ov::Exception);
+    EXPECT_THROW(context->importSharedMemory(true, reinterpret_cast<const void*>(0x5), kPage), ov::Exception);
+    EXPECT_EQ(fake.freeCalls, 2);
     EXPECT_EQ(fake.liveAllocations(), 0u);
 }
 

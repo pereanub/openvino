@@ -10,7 +10,9 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <vector>
@@ -68,6 +70,46 @@ protected:
         return zeroContext->getZeroMemPool().mem_pool.size();
     }
 
+    // Imports a page of data while the last reference to its memory is dropped on another thread. The first query of
+    // the import is done while the pool is locked, so dropping the reference there makes the import find an expired
+    // entry of memory which is not freed yet, and it has to wait for the release.
+    std::shared_ptr<ZeroMem> importWhileReleasing(std::shared_ptr<ZeroMem>& memory, const void* data) {
+        const std::weak_ptr<ZeroMem> released = memory;
+        std::future<void> release;
+        std::atomic<bool> releaseOnQuery{true};
+        fake.onGetAllocProperties = [&] {
+            if (releaseOnQuery.exchange(false)) {
+                release = std::async(std::launch::async, [&] {
+                    memory = {};
+                });
+                while (!released.expired()) {
+                    std::this_thread::yield();
+                }
+            }
+        };
+
+        auto import = std::async(std::launch::async, [&] {
+            return context->importStandardAllocation(true, data, kPage);
+        });
+        if (import.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+            ADD_FAILURE() << "The release of the memory does not wake up the import";
+            // wake it up here, so that the test fails instead of hanging
+            auto& pool = zeroContext->getZeroMemPool();
+            std::lock_guard<std::mutex> lock(pool.mem_pool_deleter_mutex);
+            for (auto& waiting : pool.notify_mem_pool) {
+                waiting.second.set_value();
+            }
+        }
+        auto imported = import.get();
+
+        EXPECT_TRUE(release.valid());
+        if (release.valid()) {
+            release.get();
+        }
+        fake.onGetAllocProperties = nullptr;
+        return imported;
+    }
+
     FakeZeroMemory& fake = FakeZeroMemory::instance();
     zero_stubs::ZeroApiOverride _api;
     std::shared_ptr<ZeroContext> zeroContext;
@@ -123,6 +165,14 @@ TEST_F(ZeroMemPoolTest, RangeLargerThanTheRegisteredMemoryThrows) {
 
     EXPECT_THROW(context->importStandardAllocation(true, buffer.page(0), 2 * kPage), ZeroMemException);
     EXPECT_EQ(poolSize(), 1u);
+}
+
+TEST_F(ZeroMemPoolTest, RangeWhichWrapsAroundTheAddressSpaceThrows) {
+    const PageBuffer buffer(2);
+    const auto imported = context->importStandardAllocation(true, buffer.page(0), 2 * kPage);
+
+    EXPECT_THROW(context->importStandardAllocation(true, buffer.page(1), std::numeric_limits<size_t>::max() - 100),
+                 ZeroMemException);
 }
 
 TEST_F(ZeroMemPoolTest, ReleasedMemoryIsImportedAgain) {
@@ -257,31 +307,35 @@ TEST_F(ZeroMemPoolTest, ImportBlocksUntilTheFreeOfTheSameMemoryFinishes) {
 TEST_F(ZeroMemPoolTest, ImportOfMemoryBeingReleasedWaitsAndImportsItAgain) {
     const PageBuffer buffer(1);
     auto memory = context->importStandardAllocation(true, buffer.page(0), kPage);
-    const std::weak_ptr<ZeroMem> released = memory;
 
-    // The first query of the import is done while the pool is locked. Dropping the last reference there makes the
-    // import find an expired entry of memory which is not freed yet, so it has to wait for the deleter.
-    std::future<void> release;
-    std::atomic<bool> releaseOnQuery{true};
-    fake.onGetAllocProperties = [&] {
-        if (releaseOnQuery.exchange(false)) {
-            release = std::async(std::launch::async, [&] {
-                memory = {};
-            });
-            while (!released.expired()) {
-                std::this_thread::yield();
-            }
-        }
-    };
-
-    const auto imported = context->importStandardAllocation(true, buffer.page(0), kPage);
-    ASSERT_TRUE(release.valid());
-    release.get();
+    const auto imported = importWhileReleasing(memory, buffer.page(0));
 
     EXPECT_NE(imported, nullptr);
     EXPECT_EQ(fake.allocCalls, 2);
     EXPECT_EQ(fake.freeCalls, 1);
     EXPECT_EQ(fake.liveAllocations(), 1u);
+    EXPECT_EQ(poolSize(), 1u);
+    EXPECT_TRUE(zeroContext->getZeroMemPool().notify_mem_pool.empty());
+}
+
+TEST_F(ZeroMemPoolTest, ImportOfAllocatedMemoryBeingReleasedDoesNotHang) {
+    auto memory = context->allocateMemory(kPage, kPage);
+    const void* data = memory->data();
+
+    const auto imported = importWhileReleasing(memory, data);
+
+    EXPECT_NE(imported, nullptr);
+    EXPECT_EQ(poolSize(), 1u);
+    EXPECT_TRUE(zeroContext->getZeroMemPool().notify_mem_pool.empty());
+}
+
+TEST_F(ZeroMemPoolTest, ImportOfSharedMemoryBeingReleasedDoesNotHang) {
+    auto memory = context->importSharedMemory(true, reinterpret_cast<const void*>(0x5), kPage);
+    const void* data = memory->data();
+
+    const auto imported = importWhileReleasing(memory, data);
+
+    EXPECT_NE(imported, nullptr);
     EXPECT_EQ(poolSize(), 1u);
     EXPECT_TRUE(zeroContext->getZeroMemPool().notify_mem_pool.empty());
 }
